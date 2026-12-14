@@ -1,0 +1,64 @@
+# One-off job (Portainer stack `crm-tenant-create`): creates ONE tenant with tenants:create (CRM-1176).
+# Runbook: docs/runbooks/tenant-provisioning.md §8.1. Deploy it, read the result, remove the stack.
+#
+# What it does (each step skipped when already done, so deploying it again resumes a cut run):
+#   control row → database + MySQL user → Liquibase → companies + admin → host in tenant_hosts → active → ERP.
+# - DB_ADMIN_URL from the Swarm secret crm_db_admin_url (root of crm-db-tenant), never from the stack's environment.
+# - CONTROL_DATABASE_URL: the same stack variable as crm-app-tenant.
+# - REDIS_URL reaches crm-app-tenant's Redis (alias crm-app-redis), so the running backend serves the tenant at once.
+# - No CLOUDFLARE_* variables: the host is registered but not published ("Cloudflare no configurado"); DNS by hand.
+# - The admin's temporary password goes to /tmp/<slug>.env in the container (never to the log); the container then
+#   sleeps one hour so it can be read from Portainer's console.
+#
+# Stack variables: CONTROL_DATABASE_URL, TENANT_SLUG (e.g. prueba1; host = <slug>cx.flexxus.com.ar), TENANT_NAME,
+# TENANT_COMPANY (legal name of the first company), TENANT_ADMIN_EMAIL, NODE; optional BACKEND_IMAGE, TENANT_MASTER_KEY_ID.
+
+services:
+  tenants-create:
+    image: ${BACKEND_IMAGE:-fabreguesm/omnicanalidad-backend-staging:1.0.7}
+    command:
+      - sh
+      - -c
+      - |
+        export DB_ADMIN_URL="$$(cat /run/secrets/crm_db_admin_url)"
+        node dist/scripts/tenantsCreate.js \
+          --slug "$$TENANT_SLUG" --name "$$TENANT_NAME" --company "$$TENANT_COMPANY" \
+          --admin-email "$$TENANT_ADMIN_EMAIL" --out "/tmp/$$TENANT_SLUG.env"
+        echo "[tenant-job] exit code $$?; read /tmp/$$TENANT_SLUG.env from the console, then remove this stack"
+        sleep 3600
+    environment:
+      CONTROL_DATABASE_URL: ${CONTROL_DATABASE_URL:?CONTROL_DATABASE_URL is required}
+      TENANT_MASTER_KEY_FILE: /run/secrets/tenant_master_key
+      TENANT_MASTER_KEY_ID: ${TENANT_MASTER_KEY_ID:-m1}
+      REDIS_URL: redis://crm-app-redis:6379
+      TENANT_HOST_SUFFIX: cx.flexxus.com.ar
+      LIQUIBASE_JDBC_PARAMS: allowPublicKeyRetrieval=true
+      TENANT_SLUG: ${TENANT_SLUG:?TENANT_SLUG is required}
+      TENANT_NAME: ${TENANT_NAME:?TENANT_NAME is required}
+      TENANT_COMPANY: ${TENANT_COMPANY:?TENANT_COMPANY is required}
+      TENANT_ADMIN_EMAIL: ${TENANT_ADMIN_EMAIL:?TENANT_ADMIN_EMAIL is required}
+    secrets:
+      - crm_db_admin_url
+      - tenant_master_key
+    networks:
+      - traefik
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          - ${NODE}
+      restart_policy:
+        condition: none
+      labels:
+        traefik.enable: "false"
+
+networks:
+  traefik:
+    name: traefik-network
+    external: true
+
+secrets:
+  crm_db_admin_url:
+    external: true
+  tenant_master_key:
+    external: true
